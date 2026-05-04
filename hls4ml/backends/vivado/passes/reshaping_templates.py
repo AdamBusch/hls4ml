@@ -1,5 +1,5 @@
 from hls4ml.backends.template import FunctionCallTemplate, LayerConfigTemplate
-from hls4ml.model.layers import Cropping1D, Cropping2D, Resize, Transpose, ZeroPadding1D, ZeroPadding2D
+from hls4ml.model.layers import Cropping1D, Cropping2D, Resize, Slice, Transpose, ZeroPadding1D, ZeroPadding2D
 from hls4ml.utils.transpose_utils import transpose_config_gen
 
 # ZeroPadding templates
@@ -203,3 +203,56 @@ class CroppingFunctionTemplate(FunctionCallTemplate):
         params['data_format'] = 'cf' if node.get_attr('data_format') == 'channels_first' else 'cl'
 
         return self.templates[node.class_name].format(**params)
+
+
+# Slice templates
+
+
+slice_config_template = """struct config{index} : nnet::slice_config {{
+    static const unsigned n_chan = {n_chan};
+    static const unsigned n_outer = {n_outer};
+    static const unsigned in_height = {in_height};
+    static const unsigned in_width = {in_width};
+    static const unsigned slice_axis = {slice_axis};
+    static const unsigned slice_start = {slice_start};
+    static const unsigned slice_end = {slice_end};
+    static const unsigned slice_size = {slice_size};
+}};\n"""
+
+slice_function_template = 'nnet::slice_{variant}<{input_t}, {output_t}, {config}>({input}, {output});'
+
+slice_include_list = ['nnet_utils/nnet_slice.h', 'nnet_utils/nnet_slice_stream.h']
+
+
+class SliceConfigTemplate(LayerConfigTemplate):
+    def __init__(self):
+        super().__init__(Slice)
+        self.template = slice_config_template
+
+    def format(self, node):
+        params = self._default_config_params(node)
+        return self.template.format(**params)
+
+
+class SliceFunctionTemplate(FunctionCallTemplate):
+    def __init__(self):
+        super().__init__(Slice, include_header=slice_include_list)
+        self.template = slice_function_template
+
+    def format(self, node):
+        params = self._default_function_params(node)
+        inp = node.get_input_variable()
+        axis = node.get_attr('slice_axis')
+        rank = len(inp.shape)
+
+        if axis == rank - 1:
+            variant = 'chan'
+        elif rank == 3 and axis == 0:
+            variant = 'height'
+        elif (rank == 2 and axis == 0) or (rank == 3 and axis == 1):
+            variant = 'width'
+        else:
+            raise RuntimeError(f'Unsupported slice axis {axis} for input rank {rank} in node {node.name}')
+
+        params['variant'] = variant
+        return self.template.format(**params)

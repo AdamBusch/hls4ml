@@ -58,6 +58,7 @@ register_flow(
         'matmul_const_to_dense',
         'conv_to_conv_x_d',
         'conv_to_depthwise_conv_x_d',
+        'slice_constant_parameters',
     ],
 )
 
