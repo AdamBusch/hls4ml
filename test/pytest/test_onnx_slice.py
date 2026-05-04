@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -84,3 +85,60 @@ def test_slice_write(test_case_id, slice_onnx_model, io_type, tmp_path):
     assert fw.exists(), 'firmware/myproject.cpp not found after write()'
     content = fw.read_text()
     assert 'nnet::slice_' in content, 'Expected nnet::slice_ call in myproject.cpp'
+
+
+@pytest.mark.parametrize('io_type', ['io_parallel', 'io_stream'])
+def test_slice_csim(test_case_id, slice_onnx_model, io_type, tmp_path):
+    """HLS g++ csim output matches ONNX runtime reference within ap_fixed<16,6> tolerance."""
+    onnxruntime = pytest.importorskip('onnxruntime', reason='onnxruntime not installed')
+
+    output_dir = str(tmp_path / test_case_id)
+    hls_model = hls4ml.converters.convert_from_onnx_model(
+        slice_onnx_model,
+        output_dir=output_dir,
+        backend='Vivado',
+        io_type=io_type,
+    )
+    hls_model.compile()
+
+    ort_bytes = slice_onnx_model.model.SerializeToString()
+    sess = onnxruntime.InferenceSession(ort_bytes)
+    in_name = sess.get_inputs()[0].name
+
+    rng = np.random.default_rng(0)
+    X = rng.standard_normal((50, N_IN)).astype(np.float32)
+
+    hls_preds = []
+    ort_preds = []
+    for xi in X:
+        xi_batch = xi[np.newaxis, :]
+        ort_out = sess.run(None, {in_name: xi_batch})[0].flatten()
+        hls_out = hls_model.predict(xi_batch).flatten()
+        hls_preds.append(hls_out)
+        ort_preds.append(ort_out)
+
+    np.testing.assert_allclose(
+        np.array(hls_preds),
+        np.array(ort_preds),
+        rtol=1e-2,
+        atol=1e-2,
+        err_msg=f'HLS csim ({io_type}) does not match ONNX runtime reference',
+    )
+
+
+@pytest.mark.parametrize('io_type', ['io_parallel', 'io_stream'])
+def test_slice_csynth(test_case_id, slice_onnx_model, io_type, tmp_path):
+    """hls_model.build(synth=True) exits 0 on the Slice fixture; skipped when Vitis HLS absent."""
+    if not (shutil.which('vivado_hls') or shutil.which('vitis_hls')):
+        pytest.skip('Neither vivado_hls nor vitis_hls found on PATH; csynth not available')
+
+    output_dir = str(tmp_path / test_case_id)
+    hls_model = hls4ml.converters.convert_from_onnx_model(
+        slice_onnx_model,
+        output_dir=output_dir,
+        backend='Vivado',
+        io_type=io_type,
+    )
+    report = hls_model.build(csim=False, synth=True, export=False)
+    assert report is not None, 'hls_model.build returned None — synthesis likely failed'
+    assert 'CSynthesisReport' in report, f'CSynthesisReport missing from report: {report}'
