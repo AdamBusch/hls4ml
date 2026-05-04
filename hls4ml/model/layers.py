@@ -952,6 +952,32 @@ class Cropping2D(Layer):
         self.add_output_variable(shape, precision=inp.type.precision)
 
 
+class Slice(Layer):
+    _expected_attributes = [
+        Attribute('slice_axis'),
+        Attribute('slice_start'),
+        Attribute('slice_end'),
+        Attribute('n_chan'),
+        Attribute('in_height'),
+        Attribute('in_width'),
+    ]
+
+    def initialize(self):
+        inp = self.get_input_variable(self.inputs[0])
+        input_shape = inp.shape  # hls4ml shape, no batch, NHWC
+
+        axis = self.get_attr('slice_axis')
+        start = self.get_attr('slice_start')
+        end = min(self.get_attr('slice_end'), input_shape[axis])
+        self.set_attr('slice_end', end)
+        self.set_attr('slice_size', end - start)
+        self.set_attr('n_outer', self.get_attr('in_height') * self.get_attr('in_width'))
+
+        output_shape = list(input_shape)
+        output_shape[axis] = end - start
+        self.add_output_variable(output_shape, precision=inp.type.precision)
+
+
 class Activation(Layer):
     _expected_attributes = [
         Attribute('n_in'),
@@ -1828,6 +1854,7 @@ layer_map = {
     'ZeroPadding2D': ZeroPadding2D,
     'Cropping1D': Cropping1D,
     'Cropping2D': Cropping2D,
+    'Slice': Slice,
     'Merge': Merge,
     'MatMul': MatMul,
     'Dot': Dot,

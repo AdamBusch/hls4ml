@@ -130,3 +130,71 @@ def parse_pad_layer(node, input_names, input_shapes, graph):
     layer['class_name'] += str(dim) + 'D'
 
     return layer
+
+
+@onnx_handler('Slice')
+def parse_slice_layer(node, input_names, input_shapes, graph):
+    layer = {}
+    layer['name'] = node.name
+    layer['class_name'] = 'Slice'
+    layer['inputs'] = input_names
+    layer['outputs'] = list(node.output)
+
+    # ONNX Slice opset-10+: inputs are data, starts, ends, [axes], [steps]
+    starts = get_constant_value(graph, node.input[1]).tolist()
+    ends = get_constant_value(graph, node.input[2]).tolist()
+
+    if len(node.input) > 3 and node.input[3]:
+        axes = get_constant_value(graph, node.input[3]).tolist()
+    else:
+        axes = list(range(len(starts)))
+
+    if len(node.input) > 4 and node.input[4]:
+        steps = get_constant_value(graph, node.input[4]).tolist()
+    else:
+        steps = [1] * len(axes)
+
+    if any(int(s) != 1 for s in steps):
+        raise RuntimeError(f'Slice node {node.name}: step != 1 is not supported, got steps={steps}')
+
+    if len(axes) > 1:
+        raise RuntimeError(f'Slice node {node.name}: multi-axis slicing is not supported, got axes={axes}')
+
+    onnx_rank = len(input_shapes[0])  # includes batch dimension
+    onnx_axis = int(axes[0]) % onnx_rank
+    if onnx_axis == 0:
+        raise RuntimeError(f'Slice node {node.name}: slicing the batch dimension is not supported')
+
+    hls4ml_axis = onnx_axis - 1  # strip batch dimension
+
+    dim_size = int(input_shapes[0][onnx_axis])
+    start = int(starts[0])
+    end = int(ends[0])
+
+    # Clamp indices: handle negative values and INT_MAX end
+    if start < 0:
+        start = max(0, start + dim_size)
+    if end < 0:
+        end = max(0, end + dim_size)
+    end = min(end, dim_size)
+
+    layer['slice_axis'] = hls4ml_axis
+    layer['slice_start'] = start
+    layer['slice_end'] = end
+    layer['n_chan'] = int(input_shapes[0][-1])  # NHWC: channels always last
+
+    if onnx_rank == 2:  # (batch, n_chan)
+        layer['in_height'] = 1
+        layer['in_width'] = 1
+    elif onnx_rank == 3:  # (batch, W, n_chan)
+        layer['in_height'] = 1
+        layer['in_width'] = int(input_shapes[0][1])
+    elif onnx_rank == 4:  # (batch, H, W, n_chan)
+        layer['in_height'] = int(input_shapes[0][1])
+        layer['in_width'] = int(input_shapes[0][2])
+    else:
+        raise RuntimeError(
+            f'Slice node {node.name}: unsupported input rank {onnx_rank} (max 4 including batch)'
+        )
+
+    return layer
